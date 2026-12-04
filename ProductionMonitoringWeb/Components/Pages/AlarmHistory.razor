@@ -1,0 +1,71 @@
+@page "/alarm-history"
+
+<PageTitle>Alarm History - Production Monitoring System</PageTitle>
+
+<div class="page">
+    <div class="toolbar">
+        <h1>Alarm History</h1>
+        <div class="toolbar-actions">
+            <label>From: <input type="date" @bind="fromDate" @bind:format="yyyy-MM-dd" /></label>
+            <label>To: <input type="date" @bind="toDate" @bind:format="yyyy-MM-dd" /></label>
+            <label>Machine:
+                <select @bind="selectedMachineId">
+                    <option value="">All Machines</option>
+                    @foreach (var m in machines)
+                    {
+                        <option value="@m.MachineId">@m.MachineNo</option>
+                    }
+                </select>
+            </label>
+            <label>Status:
+                <select @bind="statusFilter">
+                    <option value="All">All</option>
+                    <option value="Open">Open</option>
+                    <option value="Closed">Closed</option>
+                </select>
+            </label>
+            <button class="btn" @onclick="Load">Load</button>
+            <a class="btn" href="@ExcelUrl">⬇ Export Excel</a>
+        </div>
+    </div>
+
+    @if (errorMsg is not null)
+    {
+        <div class="error-banner">@errorMsg</div>
+    }
+
+    <DataTableGrid Table="table" />
+</div>
+
+@code {
+    private DateTime fromDate = DateTime.Today.AddDays(-7);
+    private DateTime toDate = DateTime.Today;
+    private string selectedMachineId = "";
+    private string statusFilter = "All";
+    private List<MachineConfig> machines = new();
+    private DataTable? table;
+    private string? errorMsg;
+
+    private int? MachineParam => int.TryParse(selectedMachineId, out int id) ? id : null;
+    private string ExcelUrl => $"/export/alarm-history-excel?from={fromDate:yyyy-MM-dd}&to={toDate:yyyy-MM-dd}&status={statusFilter}" +
+        (MachineParam.HasValue ? $"&machineId={MachineParam}" : "");
+
+    protected override void OnInitialized()
+    {
+        try { machines = DatabaseHelper.GetActiveMachines(); } catch { }
+        Load();
+    }
+
+    private void Load()
+    {
+        errorMsg = null;
+        try
+        {
+            table = AlarmHistoryHelper.BuildAlarmHistoryTable(fromDate, toDate, MachineParam, statusFilter);
+        }
+        catch (Exception ex)
+        {
+            errorMsg = "Could not load alarm history: " + ex.Message;
+        }
+    }
+}

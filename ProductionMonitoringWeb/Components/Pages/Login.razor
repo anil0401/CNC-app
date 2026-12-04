@@ -1,0 +1,60 @@
+@page "/login"
+@layout ProductionMonitoringWeb.Components.Layout.LoginLayout
+@attribute [AllowAnonymous]
+@inject NavigationManager Nav
+
+<div class="login-card">
+    <div class="login-title">🏭 Production Monitoring System</div>
+    <div class="login-subtitle">Sign in to continue</div>
+
+    @if (ErrorMessage is not null)
+    {
+        <div class="login-error">@ErrorMessage</div>
+    }
+
+    <form method="post" action="/account/login" data-enhance="false">
+        <AntiforgeryToken />
+        <input type="hidden" name="returnUrl" value="@returnUrl" />
+
+        <label>Username</label>
+        <input type="text" name="username" autocomplete="username" required />
+
+        <label>Password</label>
+        <input type="password" name="password" autocomplete="current-password" required />
+
+        <button type="submit" class="btn-login">Login</button>
+    </form>
+
+    <div style="margin-top:16px; text-align:center;">
+        <a href="/" style="color:#2e7dd7; text-decoration:none; font-size:0.85rem;">← Back to Dashboard</a>
+    </div>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "error")]
+    public string? ErrorCode { get; set; }
+
+    private string returnUrl = "/";
+
+    protected override void OnInitialized()
+    {
+        var uri = Nav.ToAbsoluteUri(Nav.Uri);
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+
+        foreach (var key in new[] { "returnUrl", "ReturnUrl", "returnurl" })
+        {
+            if (query.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value))
+            {
+                returnUrl = value.ToString();
+                break;
+            }
+        }
+    }
+
+    private string? ErrorMessage => ErrorCode switch
+    {
+        "1" => "Invalid username or password.",
+        "db" => "Could not connect to SQL Server. Check the connection string and try again.",
+        _ => null
+    };
+}

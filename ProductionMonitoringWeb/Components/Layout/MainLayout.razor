@@ -1,0 +1,34 @@
+@inherits LayoutComponentBase
+@inject CurrentUserAccessor CurrentUser
+
+<div class="app-shell">
+    <header class="app-header">
+        <div class="brand">🏭 Production Monitoring System</div>
+        <NavMenu />
+        <div class="header-right">
+            @if (CurrentUser.IsLoaded && CurrentUser.UserId > 0)
+            {
+                <span class="user-chip">👤 @CurrentUser.Username</span>
+                <form method="post" action="/account/logout" data-enhance="false" style="margin:0;">
+                    <AntiforgeryToken />
+                    <button class="btn-logout" type="submit">Logout</button>
+                </form>
+            }
+            else
+            {
+                <a href="/login" class="user-chip" style="text-decoration:none; cursor:pointer;">🔑 Login</a>
+            }
+        </div>
+    </header>
+
+    <main class="app-body">
+        @Body
+    </main>
+</div>
+
+@code {
+    protected override async Task OnInitializedAsync()
+    {
+        await CurrentUser.LoadAsync();
+    }
+}

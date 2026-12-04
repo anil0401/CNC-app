@@ -1,0 +1,437 @@
+@implements IDisposable
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+
+<div class="page vmc-page">
+    <div class="toolbar">
+        <h1>@Title</h1>
+        <span class="clock">📅 @DateTime.Now.ToString("dd MMM yyyy") &nbsp; 🕐 @DateTime.Now.ToString("hh:mm:ss tt")</span>
+        <button class="btn @(autoScrollOn ? "btn-green" : "btn-gray")" @onclick="ToggleAutoScroll">
+            🔁 Auto Scroll @(autoScrollOn ? "ON" : "OFF")
+        </button>
+    </div>
+
+    <div class="kpi-row">
+        <div class="kpi kpi-running"><div class="kpi-value">@running</div><div class="kpi-label">Running (@Pct(running, total))</div></div>
+        <div class="kpi kpi-idle"><div class="kpi-value">@idleCount</div><div class="kpi-label">Idle (@Pct(idleCount, total))</div></div>
+        <div class="kpi kpi-alarm"><div class="kpi-value">@alarm</div><div class="kpi-label">Behind Target (@Pct(alarm, total))</div></div>
+        <div class="kpi kpi-alarm"><div class="kpi-value">@downtimeCount</div><div class="kpi-label">Machine Down (@Pct(downtimeCount, total))</div></div>
+        <div class="kpi kpi-offline"><div class="kpi-value">@offline</div><div class="kpi-label">No Plan (@Pct(offline, total))</div></div>
+        <div class="kpi kpi-info"><div class="kpi-value">@shiftActual.ToString("N0")</div><div class="kpi-label">Shift Actual / @shiftTarget.ToString("N0")</div></div>
+        <div class="kpi kpi-info"><div class="kpi-value">@efficiency.ToString("0.0")%</div><div class="kpi-label">Efficiency / OEE (approx.)</div></div>
+    </div>
+
+    <div class="two-col">
+        <div class="panel-block">
+            <div class="panel-block-title">Machine Status</div>
+            <table class="data-grid compact">
+                <thead><tr><th>Machine</th><th>Part</th><th>Status</th><th>Actual</th><th>Target</th><th>Eff.</th><th>Downtime</th></tr></thead>
+                <tbody>
+                    @foreach (var m in machineRows)
+                    {
+                        <tr>
+                            <td>@m.MachineNo</td><td>@m.PartName</td>
+                            <td class="status-@m.CategoryClass">@m.Category</td>
+                            <td>@m.Actual</td><td>@m.Target</td><td>@m.Eff.ToString("0")%</td>
+                            <td>@FormatSeconds(m.DowntimeSec)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        <div class="panel-block">
+            <div class="panel-block-title">Hourly Production (@activeShiftLabel)</div>
+            <div class="chart-box"><canvas id="@hourlyChartId"></canvas></div>
+        </div>
+    </div>
+
+    <div class="two-col">
+        <div class="panel-block">
+            <div class="panel-block-title">Shift-wise Production</div>
+            <div class="chart-box small"><canvas id="@shiftChartId"></canvas></div>
+        </div>
+        <div class="panel-block">
+            <div class="panel-block-title">Downtime Breakdown</div>
+            <div class="chart-box small"><canvas id="@downtimeChartId"></canvas></div>
+        </div>
+    </div>
+
+    <div class="panel-block">
+        <div class="panel-block-title">Recent Alarms &nbsp; <span class="ticker">🔊 @alertTicker</span></div>
+        <table class="data-grid compact">
+            <thead><tr><th>Time</th><th>Machine</th><th>Alarm</th><th>Duration</th></tr></thead>
+            <tbody>
+                @foreach (var a in alarmRows)
+                {
+                    <tr><td>@a.Time</td><td>@a.MachineNo</td><td>@a.AlarmText</td><td class="@(a.IsOpen ? "pct-bad" : "")">@a.Duration</td></tr>
+                }
+            </tbody>
+        </table>
+    </div>
+
+    <div class="footer-bar">
+        @if (dbOk)
+        {
+            <span class="@(freshPoll ? "ok" : "err")">● Data Feed: @(freshPoll ? "Live (updated in last 30s)" : "Stale (no recent update)")</span>
+            <span class="ok">● SQL Status: Connected</span>
+        }
+        <span>Last Update: @lastUpdate.ToString("hh:mm:ss tt")</span>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string Title { get; set; } = "Dashboard";
+    [Parameter] public string Prefix { get; set; } = "";
+    [Parameter] public string NextPageUrl { get; set; } = "/";
+
+    private readonly string hourlyChartId = "hourly_" + Guid.NewGuid().ToString("N");
+    private readonly string shiftChartId = "shiftwise_" + Guid.NewGuid().ToString("N");
+    private readonly string downtimeChartId = "downtime_" + Guid.NewGuid().ToString("N");
+
+    private class MachineRow { public string MachineNo = ""; public string PartName = ""; public string Category = ""; public string CategoryClass = ""; public int Actual, Target, DowntimeSec; public double Eff; }
+    private class AlarmRow { public string Time = ""; public string MachineNo = ""; public string AlarmText = ""; public string Duration = ""; public bool IsOpen; }
+
+    private List<MachineRow> machineRows = new();
+    private List<AlarmRow> alarmRows = new();
+    private int running, idleCount, alarm, downtimeCount, offline, total;
+    private long shiftTarget, shiftActual;
+    private double efficiency;
+    private string activeShiftLabel = "";
+    private string alertTicker = "No recent alarms";
+    private bool dbOk, freshPoll;
+    private DateTime lastUpdate = DateTime.Now;
+    private Timer? timer;
+    private int tickCount;
+
+    
+    private DataTable? cachedDashboardTable;
+    private DataTable? cachedAlarmsRawYesterdayToday;
+    private DateTime cachedProductionDate;
+    private bool autoScrollOn = true;
+    private const int RotateSeconds = 15;
+    private Timer? scrollTimer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var uri = Nav.ToAbsoluteUri(Nav.Uri);
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+        autoScrollOn = !query.TryGetValue("autoScroll", out var v) || v == "true";
+        
+        await LoadAllData();
+        timer = new Timer(async _ =>
+        {
+            try
+            {
+                tickCount++;
+                if (tickCount >= 5)
+                {
+                    tickCount = 0;
+                    await InvokeAsync(async () =>
+                    {
+                        try
+                        {
+                            await LoadAllData();
+                            StateHasChanged();
+                            await RenderCharts();
+                        }
+                        catch
+                        {
+                            // Never let a single bad refresh cycle stop the timer from firing again.
+                        }
+                    });
+                }
+            }
+            catch
+            {
+                // Prevent unhandled timer thread crashes on component dispose
+            }
+        }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await RenderCharts();
+            if (autoScrollOn)
+            {
+                StartScrollTimer();
+            }
+        }
+    }
+
+    private async Task LoadAllData()
+    {
+        DateTime now = DateTime.Now;
+        string activeShift = ShiftHelper.GetCurrentShiftCode(now);
+        DateTime productionDate = ShiftHelper.GetCurrentProductionDate(now);
+        activeShiftLabel = activeShift == "S1" ? "S1 (06:00-18:00)" : "S2 (18:00-06:00)";
+
+        DataTable dt;
+        try
+        {
+            dt = DatabaseHelper.GetDashboardTable(productionDate, Prefix);
+            dbOk = true;
+            cachedDashboardTable = dt;
+            cachedProductionDate = productionDate;
+        }
+        catch
+        {
+            dbOk = false;
+            return;
+        }
+
+        Dictionary<int, MachineDowntimeInfo> downtimeByMachine;
+        try
+        {
+            downtimeByMachine = DatabaseHelper.GetMachineDowntimeByDate(productionDate, Prefix);
+        }
+        catch
+        {
+            downtimeByMachine = new Dictionary<int, MachineDowntimeInfo>();
+        }
+
+        running = idleCount = alarm = downtimeCount = offline = 0;
+        shiftTarget = shiftActual = 0;
+        var rows = new List<MachineRow>();
+
+        foreach (DataRow r in dt.Rows)
+        {
+            int machineId = Convert.ToInt32(r["MachineId"]);
+            string machineNo = r["MachineNo"].ToString() ?? "";
+            string partName = r["PartName"] == DBNull.Value ? "-" : r["PartName"].ToString() ?? "-";
+            int target = Convert.ToInt32(r["TargetPerShift"]);
+            bool isActive = r["IsActive"] != DBNull.Value && Convert.ToBoolean(r["IsActive"]);
+
+            int s1Actual = r["S1Actual"] == DBNull.Value ? 0 : Convert.ToInt32(r["S1Actual"]);
+            int s2Actual = r["S2Actual"] == DBNull.Value ? 0 : Convert.ToInt32(r["S2Actual"]);
+            string? s1Status = r["S1Status"] == DBNull.Value ? null : r["S1Status"].ToString();
+            string? s2Status = r["S2Status"] == DBNull.Value ? null : r["S2Status"].ToString();
+
+            downtimeByMachine.TryGetValue(machineId, out var downInfo);
+            int downSec = downInfo == null ? 0 : (activeShift == "S1" ? downInfo.S1DowntimeSeconds : downInfo.S2DowntimeSeconds);
+
+            int activeActual = activeShift == "S1" ? s1Actual : s2Actual;
+            string status = !isActive ? "NO PLAN" : (activeShift == "S1" ? s1Status : s2Status) ?? "RUNNING";
+            bool isStaleComm = isActive && r.Table.Columns.Contains("LastSuccessTime") && r["LastSuccessTime"] != DBNull.Value &&
+                (DateTime.Now - Convert.ToDateTime(r["LastSuccessTime"])).TotalSeconds > 30;
+            if (isStaleComm && status != "NO PLAN" && status != "COMM LOST") status = "COMM LOST";
+            string category = CategoryOf(status);
+
+            if (category == "NO PLAN") offline++;
+            else if (category == "IDLE") idleCount++;
+            else if (category == "BEHIND") alarm++;
+            else if (category == "DOWNTIME") downtimeCount++;
+            else running++;
+
+            if (isActive) { shiftTarget += target; shiftActual += activeActual; }
+
+            double eff = target > 0 ? activeActual * 100.0 / target : 0;
+            string displayStatus = status;
+            if (category == "DOWNTIME" && downInfo?.ActiveStartTime != null)
+            {
+                TimeSpan downElapsed = DateTime.Now - downInfo.ActiveStartTime.Value;
+                if (downElapsed.TotalSeconds < 0) downElapsed = TimeSpan.Zero;
+                displayStatus = status + " " + downElapsed.ToString(@"hh\:mm\:ss");
+            }
+            string categoryClass = category == "DOWNTIME" ? "alarm" : category.ToLowerInvariant();
+            rows.Add(new MachineRow { MachineNo = machineNo, PartName = partName, Category = displayStatus, CategoryClass = categoryClass, Actual = activeActual, Target = target, DowntimeSec = downSec, Eff = eff });
+        }
+
+        machineRows = rows;
+        total = running + idleCount + alarm + downtimeCount + offline;
+        efficiency = shiftTarget > 0 ? shiftActual * 100.0 / shiftTarget : 0;
+
+        // Alarm feed (last day, this machine group)
+        try
+        {
+            DataTable alarmsRaw = DatabaseHelper.GetAlarmHistoryRaw(productionDate.AddDays(-1), productionDate, null, "All", Prefix);
+            cachedAlarmsRawYesterdayToday = alarmsRaw;
+            var newAlarms = new List<AlarmRow>();
+            int shown = 0;
+            foreach (DataRow r in alarmsRaw.Rows)
+            {
+                if (shown >= 8) break;
+                DateTime start = Convert.ToDateTime(r["StartTime"]);
+                bool isOpen = r["EndTime"] == DBNull.Value;
+                TimeSpan duration = (isOpen ? DateTime.Now : Convert.ToDateTime(r["EndTime"])) - start;
+                newAlarms.Add(new AlarmRow
+                {
+                    Time = start.ToString("HH:mm:ss"),
+                    MachineNo = r["MachineNo"].ToString() ?? "",
+                    AlarmText = r["AlarmText"].ToString() ?? "",
+                    Duration = AnilAndonV2.Reporting.AlarmHistoryHelper.FormatDuration(duration),
+                    IsOpen = isOpen
+                });
+                shown++;
+            }
+            alarmRows = newAlarms;
+
+            if (alarmsRaw.Rows.Count > 0)
+            {
+                var latest = alarmsRaw.Rows[0];
+                alertTicker = $"{latest["MachineNo"]} - {latest["AlarmText"]} at {Convert.ToDateTime(latest["StartTime"]):hh:mm tt}";
+            }
+            else
+            {
+                alertTicker = "No recent alarms";
+            }
+        }
+        catch { /* non-fatal */ }
+
+        try
+        {
+            DatabaseHelper.GetShiftStatusDiagnostics(productionDate, out _, out DateTime? lastPolled);
+            freshPoll = lastPolled.HasValue && (DateTime.Now - lastPolled.Value).TotalSeconds < 30;
+        }
+        catch { freshPoll = false; }
+
+        lastUpdate = DateTime.Now;
+    }
+
+    private async Task RenderCharts()
+    {
+        DateTime now = DateTime.Now;
+        string activeShift = ShiftHelper.GetCurrentShiftCode(now);
+        DateTime productionDate = ShiftHelper.GetCurrentProductionDate(now);
+
+        // Hourly bar chart
+        try
+        {
+            DataTable raw = DatabaseHelper.GetHourlyProductionRaw(productionDate, activeShift, null, Prefix);
+            var byHour = new SortedDictionary<int, (long actual, long target)>();
+            foreach (DataRow r in raw.Rows)
+            {
+                int hour = Convert.ToInt32(r["HourSlot"]);
+                int hourly = Convert.ToInt32(r["HourlyCount"]);
+                int targetPerShift = Convert.ToInt32(r["TargetPerShift"]);
+                int targetPerHour = targetPerShift / 12;
+                if (!byHour.ContainsKey(hour)) byHour[hour] = (0, 0);
+                var cur = byHour[hour];
+                byHour[hour] = (cur.actual + hourly, cur.target + targetPerHour);
+            }
+            var ordered = byHour.OrderBy(p => p.Key < 6 ? p.Key + 24 : p.Key).ToList();
+            var labels = ordered.Select(p => p.Key.ToString("00") + ":00").ToArray();
+            var series = new object[]
+            {
+                new { name = "Target (Pcs)", values = ordered.Select(p => p.Value.target).ToArray(), color = "#e67e22" },
+                new { name = "Actual (Pcs)", values = ordered.Select(p => p.Value.actual).ToArray(), color = "#3498db" }
+            };
+            await JS.InvokeVoidAsync("renderBarChart", hourlyChartId, labels, series);
+        }
+        catch { }
+
+        // Shift-wise donut (reuses the dashboard table already fetched by LoadAllData - no extra DB round trip)
+        try
+        {
+            long s1Total = 0, s2Total = 0;
+            if (cachedDashboardTable is not null)
+            {
+                foreach (DataRow r in cachedDashboardTable.Rows)
+                {
+                    s1Total += r["S1Actual"] == DBNull.Value ? 0 : Convert.ToInt64(r["S1Actual"]);
+                    s2Total += r["S2Actual"] == DBNull.Value ? 0 : Convert.ToInt64(r["S2Actual"]);
+                }
+            }
+            await JS.InvokeVoidAsync("renderDoughnutChart", shiftChartId,
+                new[] { "S1", "S2" }, new[] { s1Total, s2Total }, new[] { "#27ae60", "#3498db" });
+        }
+        catch { }
+
+        // Downtime donut: actual IDLE plus configured PLC downtime reasons.
+        // BEHIND is a production-pace indicator, not machine downtime.
+        try
+        {
+            DataTable downtime = DatabaseHelper.GetDowntimeSummary(cachedProductionDate, Prefix);
+            var labels = new List<string>();
+            var values = new List<long>();
+            foreach (DataRow r in downtime.Rows)
+            {
+                labels.Add(Convert.ToString(r["DowntimeReason"]) ?? "Other");
+                values.Add(r["DurationSeconds"] == DBNull.Value ? 0 : Convert.ToInt64(r["DurationSeconds"]));
+            }
+
+            await JS.InvokeVoidAsync("renderDoughnutChart", downtimeChartId,
+                labels.ToArray(), values.ToArray(),
+                new[] { "#e67e22", "#c0392b", "#8e44ad", "#2980b9", "#16a085", "#7f8c8d" });
+        }
+        catch { }
+    }
+
+    private static string CategoryOf(string status)
+    {
+        if (string.IsNullOrEmpty(status)) return "RUNNING";
+        if (status == "NO PLAN" || status == "OFF SHIFT") return "NO PLAN";
+        if (status.StartsWith("IDLE", StringComparison.OrdinalIgnoreCase)) return "IDLE";
+        if (status.Equals("BEHIND", StringComparison.OrdinalIgnoreCase) || status.Equals("COMM LOST", StringComparison.OrdinalIgnoreCase)) return "BEHIND";
+        if (IsDowntimeReason(status)) return "DOWNTIME";
+        return "RUNNING";
+    }
+
+    private static bool IsDowntimeReason(string status)
+    {
+        return status != null &&
+            (status.Equals("Breakdown", StringComparison.OrdinalIgnoreCase) ||
+             status.Equals("Setup", StringComparison.OrdinalIgnoreCase) ||
+             status.Equals("Operator Unavailable", StringComparison.OrdinalIgnoreCase) ||
+             status.Equals("Material Shortage", StringComparison.OrdinalIgnoreCase) ||
+             status.Equals("Quality Issue", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string Pct(int count, int total) => total > 0 ? (count * 100.0 / total).ToString("0") + "%" : "0%";
+    private static string FormatSeconds(int seconds) => TimeSpan.FromSeconds(Math.Max(0, seconds)).ToString(@"hh\:mm\:ss");
+
+    private void StartScrollTimer()
+    {
+        scrollTimer?.Dispose();
+        scrollTimer = new Timer(async _ =>
+        {
+            try
+            {
+                // Manual OFF must win even if the timer callback was already queued.
+                if (!autoScrollOn) return;
+
+                await InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        if (!autoScrollOn) return;
+
+                        // Use browser navigation instead of NavigationManager.NavigateTo().
+                        // This avoids NavigationException breaks in the Visual Studio debugger.
+                        await JS.InvokeVoidAsync("window.location.assign", $"{NextPageUrl}?autoScroll=true");
+                    }
+                    catch
+                    {
+                        // Ignore navigation / JS exceptions on circuit disconnect
+                    }
+                });
+            }
+            catch
+            {
+                // Prevent unhandled timer thread crashes on circuit disconnect
+            }
+        }, null, TimeSpan.FromSeconds(RotateSeconds), Timeout.InfiniteTimeSpan);
+    }
+
+    private void ToggleAutoScroll()
+    {
+        autoScrollOn = !autoScrollOn;
+        if (autoScrollOn)
+        {
+            StartScrollTimer();
+        }
+        else
+        {
+            scrollTimer?.Dispose();
+            scrollTimer = null;
+        }
+    }
+
+    public void Dispose()
+    {
+        timer?.Dispose();
+        scrollTimer?.Dispose();
+    }
+}
