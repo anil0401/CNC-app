@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>production-monitoring-web</UserSecretsId>
+    <DefaultItemExcludes>$(DefaultItemExcludes);ProductionMonitoringWeb.Tests\**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ProductionMonitoringWeb.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="5.2.2" />
+    <PackageReference Include="ClosedXML" Version="0.105.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Database\AndonDB_Schema.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Database\Upgrade_DowntimeMonitoring_v35.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Database\Configure_Downtime_MBits_v35.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Database\Downtime_Input_Configuration_Guide.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

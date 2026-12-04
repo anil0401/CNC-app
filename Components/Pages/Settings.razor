@@ -1,0 +1,203 @@
+@page "/settings"
+@attribute [Authorize(Roles = "Admin")]
+@inject IServiceProvider ServiceProvider
+
+<PageTitle>Settings - Production Monitoring System</PageTitle>
+
+<div class="page">
+    <div class="toolbar"><h1>Settings</h1></div>
+
+    @if (statusMsg is not null)
+    {
+        <div class="@(statusOk ? "info-banner" : "error-banner")">@statusMsg</div>
+    }
+
+    <div class="panel-block">
+        <div class="panel-block-title">Machine Configuration</div>
+        <table class="data-grid compact">
+            <thead>
+                <tr>
+                    <th>Machine No.</th>
+                    <th>S1 Reg</th>
+                    <th>S2 Reg</th>
+                    <th>Order</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (DataRow r in machinesTable.Rows)
+                {
+                    int rowMachineId = Convert.ToInt32(r["MachineId"]);
+                    <tr>
+                        <td>@r["MachineNo"]</td>
+                        <td><code>@r["S1Register"]</code></td>
+                        <td><code>@r["S2Register"]</code></td>
+                        <td>@r["DisplayOrder"]</td>
+                        <td>
+                            <button class="btn-small" @onclick="() => EditMachine(r)">Edit</button>
+                            <button class="btn-small btn-danger" @onclick="() => DeleteMachine(rowMachineId)">Delete</button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+
+        <div class="edit-form">
+            <div class="panel-block-title">@(editingId > 0 ? "Edit Machine" : "Add Machine")</div>
+            <label>Machine No. <input @bind="form.MachineNo" /></label>
+            <label>S1 PLC Register <input @bind="form.S1Register" placeholder="e.g. D100" /></label>
+            <label>S2 PLC Register <input @bind="form.S2Register" placeholder="e.g. D102" /></label>
+            <label>Display Order <input type="number" @bind="form.DisplayOrder" /></label>
+            <button class="btn" @onclick="SaveMachine">Save</button>
+            @if (editingId > 0)
+            {
+                <button class="btn btn-gray" @onclick="ClearForm">Cancel</button>
+            }
+        </div>
+    </div>
+
+    <div class="panel-block">
+        <div class="panel-block-title">PLC & Database Status</div>
+        <p>Production data is polled from Mitsubishi FX5U PLC via MC Protocol 3E binary and recorded in SQL Server.</p>
+        <div class="info-banner">
+            <div><b>Database:</b> AndonDB</div>
+            @if (pollingService != null)
+            {
+                <div style="margin-top:6px;">
+                    <b>PLC Endpoint:</b> @pollingService.PlcEndpoint
+                    &nbsp;|&nbsp;
+                    <b>Status:</b> @(pollingService.IsPlcConnected ? "🟢 Connected" : "🔴 Disconnected")
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="panel-block">
+        <div class="panel-block-title">Email / SMTP Settings</div>
+        <label><input type="checkbox" @bind="emailReportsEnabled" /> Enable emailed reports</label>
+        <label>SMTP Server <input @bind="smtpServer" /></label>
+        <label>SMTP Port <input type="number" @bind="smtpPort" /></label>
+        <label>SMTP Username <input @bind="smtpUsername" /></label>
+        <label>SMTP Password <input type="password" @bind="smtpPassword" /></label>
+        <label>From Address <input @bind="smtpFromAddress" /></label>
+        <label>To Address(es) <input @bind="smtpToAddress" placeholder="comma or semicolon separated" /></label>
+        <label><input type="checkbox" @bind="smtpEnableSsl" /> Enable SSL</label>
+        <button class="btn" @onclick="SaveEmailSettings">Save Email Settings</button>
+    </div>
+</div>
+
+@code {
+    private class MachineForm
+    {
+        public string MachineNo = "";
+        public string S1Register = "";
+        public string S2Register = "";
+        public int DisplayOrder = 0;
+    }
+
+    private DataTable machinesTable = new();
+    private MachineForm form = new();
+    private int editingId;
+    private string? statusMsg;
+    private bool statusOk;
+    private PlcPollingService? pollingService;
+
+    private bool emailReportsEnabled;
+    private string smtpServer = "";
+    private int smtpPort = 587;
+    private string smtpUsername = "";
+    private string smtpPassword = "";
+    private string smtpFromAddress = "";
+    private string smtpToAddress = "";
+    private bool smtpEnableSsl = true;
+
+    protected override void OnInitialized()
+    {
+        pollingService = ServiceProvider.GetService<PlcPollingService>();
+        LoadMachines();
+        LoadSettings();
+    }
+
+    private void LoadMachines()
+    {
+        try { machinesTable = DatabaseHelper.GetAllMachinesTable(); }
+        catch (Exception ex) { statusMsg = "Could not load machines: " + ex.Message; statusOk = false; }
+    }
+
+    private void LoadSettings()
+    {
+        try
+        {
+            var s = DatabaseHelper.GetAllSettings();
+            if (s.TryGetValue("EmailReportsEnabled", out var v4)) emailReportsEnabled = v4 == "1";
+            if (s.TryGetValue("SmtpServer", out var v5)) smtpServer = v5;
+            if (s.TryGetValue("SmtpPort", out var v6) && int.TryParse(v6, out var i6)) smtpPort = i6;
+            if (s.TryGetValue("SmtpUsername", out var v7)) smtpUsername = v7;
+            if (s.TryGetValue("SmtpPassword", out var v8)) smtpPassword = v8;
+            if (s.TryGetValue("SmtpFromAddress", out var v9)) smtpFromAddress = v9;
+            if (s.TryGetValue("SmtpToAddress", out var v10)) smtpToAddress = v10;
+            if (s.TryGetValue("SmtpEnableSsl", out var v11)) smtpEnableSsl = v11 != "0";
+        }
+        catch (Exception ex) { statusMsg = "Could not load settings: " + ex.Message; statusOk = false; }
+    }
+
+    private void EditMachine(DataRow r)
+    {
+        editingId = Convert.ToInt32(r["MachineId"]);
+        form = new MachineForm
+        {
+            MachineNo = r["MachineNo"].ToString() ?? "",
+            S1Register = r["S1Register"]?.ToString() ?? "",
+            S2Register = r["S2Register"]?.ToString() ?? "",
+            DisplayOrder = Convert.ToInt32(r["DisplayOrder"])
+        };
+    }
+
+    private void ClearForm()
+    {
+        editingId = 0;
+        form = new MachineForm();
+    }
+
+    private void SaveMachine()
+    {
+        try
+        {
+            DatabaseHelper.SaveMachineConfig(editingId, form.MachineNo, form.S1Register, form.S2Register, form.DisplayOrder);
+            pollingService?.RefreshMachineList();
+            statusMsg = "Machine saved successfully."; statusOk = true;
+            ClearForm();
+            LoadMachines();
+        }
+        catch (Exception ex) { statusMsg = "Could not save machine: " + ex.Message; statusOk = false; }
+    }
+
+    private void DeleteMachine(int machineId)
+    {
+        try
+        {
+            DatabaseHelper.DeleteMachine(machineId);
+            pollingService?.RefreshMachineList();
+            statusMsg = "Machine deleted."; statusOk = true;
+            LoadMachines();
+        }
+        catch (Exception ex) { statusMsg = "Could not delete machine: " + ex.Message; statusOk = false; }
+    }
+
+    private void SaveEmailSettings()
+    {
+        try
+        {
+            DatabaseHelper.SaveSetting("EmailReportsEnabled", emailReportsEnabled ? "1" : "0");
+            DatabaseHelper.SaveSetting("SmtpServer", smtpServer);
+            DatabaseHelper.SaveSetting("SmtpPort", smtpPort.ToString());
+            DatabaseHelper.SaveSetting("SmtpUsername", smtpUsername);
+            DatabaseHelper.SaveSetting("SmtpPassword", smtpPassword);
+            DatabaseHelper.SaveSetting("SmtpFromAddress", smtpFromAddress);
+            DatabaseHelper.SaveSetting("SmtpToAddress", smtpToAddress);
+            DatabaseHelper.SaveSetting("SmtpEnableSsl", smtpEnableSsl ? "1" : "0");
+            statusMsg = "Email settings saved."; statusOk = true;
+        }
+        catch (Exception ex) { statusMsg = "Could not save email settings: " + ex.Message; statusOk = false; }
+    }
+}

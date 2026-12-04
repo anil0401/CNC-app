@@ -1,0 +1,57 @@
+@if (Table is null || Table.Rows.Count == 0)
+{
+    <div class="empty-state">No data for the selected filters.</div>
+}
+else
+{
+    <table class="data-grid">
+        <thead>
+            <tr>
+                @foreach (DataColumn col in Table.Columns)
+                {
+                    <th>@col.ColumnName</th>
+                }
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (DataRow row in Table.Rows)
+            {
+                <tr>
+                    @foreach (DataColumn col in Table.Columns)
+                    {
+                        <td class="@CellClass(col.ColumnName, row[col])">@row[col]</td>
+                    }
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    [Parameter] public DataTable? Table { get; set; }
+
+    private static string CellClass(string columnName, object value)
+    {
+        string text = value?.ToString() ?? "";
+
+        if (columnName.EndsWith("%") && text.EndsWith("%"))
+        {
+            if (double.TryParse(text.TrimEnd(' ', '%'), out double pct))
+                return pct >= 90 ? "pct-good" : pct >= 60 ? "pct-warn" : "pct-bad";
+        }
+
+        if (columnName == "Status")
+        {
+            return text switch
+            {
+                "Excellent" => "pct-good",
+                "Good" => "pct-good",
+                "Low" => "pct-bad",
+                "Open" => "pct-bad",
+                _ => ""
+            };
+        }
+
+        return "";
+    }
+}

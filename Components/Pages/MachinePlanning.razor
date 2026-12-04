@@ -1,0 +1,410 @@
+@page "/machine-planning"
+@attribute [Authorize(Roles = "Admin,Operator")]
+@inject IServiceProvider ServiceProvider
+@inject CurrentUserAccessor CurrentUser
+
+<PageTitle>Machine Planning - Production Monitoring System</PageTitle>
+
+<div class="page">
+    <div class="toolbar">
+        <h1>Machine Planning &amp; Target Setup</h1>
+    </div>
+
+    @if (statusMsg is not null)
+    {
+        <div class="@(statusOk ? "info-banner" : "error-banner")">@statusMsg</div>
+    }
+
+    <div class="two-col">
+        <div class="panel-block">
+            <div class="panel-block-title">Machines Plan Status</div>
+            <div class="grid-wrap">
+                <table class="data-grid compact">
+                    <thead>
+                        <tr>
+                            <th>Machine</th>
+                            <th>Part No. / Name</th>
+                            <th>Target/Shift</th>
+                            <th>Plan Status</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (DataRow r in machinesTable.Rows)
+                        {
+                            bool isActive = Convert.ToBoolean(r["IsActive"]);
+                            string partName = r["PartName"]?.ToString() ?? "";
+                            int target = Convert.ToInt32(r["TargetPerShift"]);
+                            <tr>
+                                <td><b>@r["MachineNo"]</b></td>
+                                <td>@(string.IsNullOrWhiteSpace(partName) ? "-" : partName)</td>
+                                <td>@target</td>
+                                <td class="@(isActive ? "status-running" : "status-noplan")">
+                                    @(isActive ? "PLANNED" : "NO PLAN")
+                                </td>
+                                <td>
+                                    <button class="btn-small" @onclick="() => SelectMachineRow(r)">Plan / Edit</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="panel-block">
+            <div class="panel-block-title">Setup Machine Plan &amp; Target</div>
+            <div class="edit-form" style="margin-top:0;">
+                <label>
+                    Select Machine
+                    <select value="@selectedMachineId" @onchange="OnMachineDropdownChanged">
+                        <option value="0">-- Select Machine --</option>
+                        @foreach (DataRow r in machinesTable.Rows)
+                        {
+                            <option value="@r["MachineId"]">@r["MachineNo"]</option>
+                        }
+                    </select>
+                </label>
+
+                <label>
+                    Plan Status
+                    <select @bind="planIsActiveStr">
+                        <option value="true">Planned (Active)</option>
+                        <option value="false">No Plan (Inactive)</option>
+                    </select>
+                </label>
+
+                <label>
+                    Part No. Wise Target (Dropdown)
+                    <select value="@selectedPartKey" @onchange="OnPartDropdownChanged">
+                        <option value="">-- Select Part --</option>
+                        @foreach (var p in parts)
+                        {
+                            <option value="@p.PartName">@p.PartName (Cycle: @p.CycleTimeSeconds s → Target: @p.TargetPerShift)</option>
+                        }
+                    </select>
+                </label>
+
+                @if (selectedMachineId > 0)
+                {
+                    <div class="info-banner" style="margin:8px 0;">
+                        <b>Selected Part:</b> @(string.IsNullOrWhiteSpace(planPartName) ? "-" : planPartName)
+                    </div>
+                }
+
+                <label>
+                    Target / Shift (Manual Override if Cycle Time differs)
+                    <input type="number" min="0" @bind="planTargetPerShift" />
+                </label>
+
+                <div style="margin-top:10px; display:flex; gap:8px;">
+                    <button class="btn btn-green" @onclick="SaveMachinePlan" disabled="@(selectedMachineId <= 0)">Save Machine Plan</button>
+                    @if (selectedMachineId > 0)
+                    {
+                        <button class="btn btn-gray" @onclick="ClearPlanForm">Clear</button>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="panel-block">
+        <div class="panel-block-title">Part No. &amp; Cycle Time Master</div>
+        <div class="@(CurrentUser.IsAdmin ? "two-col" : "")" style="margin-bottom:0;">
+            <div class="grid-wrap">
+                <table class="data-grid compact">
+                    <thead>
+                        <tr>
+                            <th>Part No. / Name</th>
+                            <th>Cycle Time (sec)</th>
+                            <th>Target / Shift</th>
+                            @if (CurrentUser.IsAdmin)
+                            {
+                                <th></th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var p in parts)
+                        {
+                            <tr>
+                                <td>@p.PartName</td>
+                                <td>@p.CycleTimeSeconds s</td>
+                                <td>@p.TargetPerShift</td>
+                                @if (CurrentUser.IsAdmin)
+                                {
+                                    <td>
+                                        <button class="btn-small" @onclick="() => EditPart(p)">Edit</button>
+                                        <button class="btn-small btn-danger" @onclick="() => DeletePart(p.PartId)">Delete</button>
+                                    </td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            @if (CurrentUser.IsAdmin)
+            {
+                <div class="edit-form" style="margin-top:0;">
+                    <div class="panel-block-title">@(editingPartId > 0 ? "Edit Part" : "Add Part")</div>
+                    <label>
+                        Part No. / Name
+                        <input @bind="partFormName" placeholder="e.g. PART-101" />
+                    </label>
+                    <label>
+                        Cycle Time (seconds / piece)
+                        <input type="number" min="1" @bind="partFormCycleSec" @bind:event="oninput" />
+                    </label>
+                    <div class="info-banner" style="margin:8px 0;">
+                        <b>Auto Target / Shift (43,200 ÷ Cycle Time):</b> @ComputedPartTarget pcs
+                    </div>
+                    <div style="margin-top:10px; display:flex; gap:8px;">
+                        <button class="btn" @onclick="SavePart">Save Part</button>
+                        @if (editingPartId > 0)
+                        {
+                            <button class="btn btn-gray" @onclick="ClearPartForm">Cancel</button>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+
+    @if (CurrentUser.IsAdmin)
+    {
+        <div class="panel-block">
+            <div class="panel-block-title">Admin Recovery — Unfreeze Shift Finalisation</div>
+            <div class="error-banner" style="margin-bottom:10px;">
+                ⚠ <b>Warning:</b> Only unfreeze if the PLC register still holds this shift's live count. If the PLC already reset to 0, the next poll will overwrite the saved total.
+            </div>
+            <div class="edit-form" style="margin-top:0; display:flex; gap:10px; align-items:end; flex-wrap:wrap;">
+                <label>
+                    Machine
+                    <select @bind="unfreezeMachineId">
+                        <option value="0">-- Select Machine --</option>
+                        @foreach (DataRow r in machinesTable.Rows)
+                        {
+                            <option value="@r["MachineId"]">@r["MachineNo"]</option>
+                        }
+                    </select>
+                </label>
+                <label>
+                    Production Date
+                    <input type="date" @bind="unfreezeDate" />
+                </label>
+                <label>
+                    Shift
+                    <select @bind="unfreezeShift">
+                        <option value="S1">S1</option>
+                        <option value="S2">S2</option>
+                    </select>
+                </label>
+                <button class="btn btn-danger" @onclick="UnfreezeShift" disabled="@(unfreezeMachineId <= 0)">Unfreeze Shift</button>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    private const int ShiftSeconds = 12 * 3600; // 43,200 seconds per 12-hr shift
+
+    private DataTable machinesTable = new();
+    private List<PartMasterItem> parts = new();
+    private PlcPollingService? pollingService;
+
+    private string? statusMsg;
+    private bool statusOk;
+
+    // Machine Plan form state
+    private int selectedMachineId;
+    private string planIsActiveStr = "true";
+    private string selectedPartKey = "";
+    private string planPartName = "";
+    private int planTargetPerShift = 100;
+
+    // Part Master form state (Admin only)
+    private int editingPartId;
+    private string partFormName = "";
+    private int partFormCycleSec = 60;
+    private int ComputedPartTarget => partFormCycleSec > 0 ? ShiftSeconds / partFormCycleSec : 0;
+
+    // Admin Unfreeze state
+    private int unfreezeMachineId;
+    private DateTime unfreezeDate = AnilAndonV2.Communication.ShiftHelper.GetCurrentProductionDate(DateTime.Now);
+    private string unfreezeShift = AnilAndonV2.Communication.ShiftHelper.GetCurrentShiftCode(DateTime.Now);
+
+    protected override async Task OnInitializedAsync()
+    {
+        await CurrentUser.LoadAsync();
+        pollingService = ServiceProvider.GetService<PlcPollingService>();
+        LoadData();
+    }
+
+    private void LoadData()
+    {
+        try
+        {
+            machinesTable = DatabaseHelper.GetAllMachinesTable();
+            parts = DatabaseHelper.GetAllParts();
+        }
+        catch (Exception ex)
+        {
+            statusMsg = "Could not load planning data: " + ex.Message;
+            statusOk = false;
+        }
+    }
+
+    private void SelectMachineRow(DataRow r)
+    {
+        selectedMachineId = Convert.ToInt32(r["MachineId"]);
+        planPartName = r["PartName"]?.ToString() ?? "";
+        planTargetPerShift = Convert.ToInt32(r["TargetPerShift"]);
+        bool isActive = Convert.ToBoolean(r["IsActive"]);
+        planIsActiveStr = isActive ? "true" : "false";
+
+        var matchedPart = parts.FirstOrDefault(p =>
+            string.Equals(p.PartName, planPartName, StringComparison.OrdinalIgnoreCase));
+        selectedPartKey = matchedPart != null ? matchedPart.PartName : "";
+    }
+
+    private void OnMachineDropdownChanged(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out int id) || id <= 0)
+        {
+            ClearPlanForm();
+            return;
+        }
+        foreach (DataRow r in machinesTable.Rows)
+        {
+            if (Convert.ToInt32(r["MachineId"]) == id)
+            {
+                SelectMachineRow(r);
+                break;
+            }
+        }
+    }
+
+    private void OnPartDropdownChanged(ChangeEventArgs e)
+    {
+        string key = e.Value?.ToString() ?? "";
+        selectedPartKey = key;
+        if (string.IsNullOrWhiteSpace(key))
+            return;
+
+        var matched = parts.FirstOrDefault(p => string.Equals(p.PartName, key, StringComparison.OrdinalIgnoreCase));
+        if (matched != null)
+        {
+            planPartName = matched.PartName;
+            planTargetPerShift = matched.TargetPerShift;
+        }
+    }
+
+    private void SaveMachinePlan()
+    {
+        if (selectedMachineId <= 0) return;
+        try
+        {
+            bool isActive = planIsActiveStr == "true";
+            DatabaseHelper.UpdateMachinePlan(selectedMachineId, planPartName, planTargetPerShift, isActive);
+            pollingService?.RefreshMachineList();
+            statusMsg = "Machine plan & target updated.";
+            statusOk = true;
+            LoadData();
+        }
+        catch (Exception ex)
+        {
+            statusMsg = "Could not save machine plan: " + ex.Message;
+            statusOk = false;
+        }
+    }
+
+    private void ClearPlanForm()
+    {
+        selectedMachineId = 0;
+        planIsActiveStr = "true";
+        selectedPartKey = "";
+        planPartName = "";
+        planTargetPerShift = 100;
+    }
+
+    private void EditPart(PartMasterItem p)
+    {
+        if (!CurrentUser.IsAdmin) return;
+        editingPartId = p.PartId;
+        partFormName = p.PartName;
+        partFormCycleSec = p.CycleTimeSeconds;
+    }
+
+    private void ClearPartForm()
+    {
+        editingPartId = 0;
+        partFormName = "";
+        partFormCycleSec = 60;
+    }
+
+    private void SavePart()
+    {
+        if (!CurrentUser.IsAdmin) return;
+        if (string.IsNullOrWhiteSpace(partFormName))
+        {
+            statusMsg = "Part No. / Name is required.";
+            statusOk = false;
+            return;
+        }
+        if (partFormCycleSec <= 0)
+        {
+            statusMsg = "Cycle Time must be greater than 0 seconds.";
+            statusOk = false;
+            return;
+        }
+        try
+        {
+            int autoTarget = ShiftSeconds / partFormCycleSec;
+            DatabaseHelper.SavePart(editingPartId, partFormName, partFormCycleSec, autoTarget);
+            statusMsg = $"Part saved successfully (Auto Target/Shift: {autoTarget}).";
+            statusOk = true;
+            ClearPartForm();
+            LoadData();
+        }
+        catch (Exception ex)
+        {
+            statusMsg = "Could not save part: " + ex.Message;
+            statusOk = false;
+        }
+    }
+
+    private void DeletePart(int partId)
+    {
+        if (!CurrentUser.IsAdmin) return;
+        try
+        {
+            DatabaseHelper.DeletePart(partId);
+            statusMsg = "Part deleted.";
+            statusOk = true;
+            if (editingPartId == partId) ClearPartForm();
+            LoadData();
+        }
+        catch (Exception ex)
+        {
+            statusMsg = "Could not delete part: " + ex.Message;
+            statusOk = false;
+        }
+    }
+
+    private void UnfreezeShift()
+    {
+        if (!CurrentUser.IsAdmin || unfreezeMachineId <= 0) return;
+        try
+        {
+            DatabaseHelper.UnfreezeShiftTotal(unfreezeMachineId, unfreezeDate, unfreezeShift);
+            statusMsg = $"Unfrozen {unfreezeShift} for {unfreezeDate:yyyy-MM-dd}.";
+            statusOk = true;
+        }
+        catch (Exception ex)
+        {
+            statusMsg = "Could not unfreeze shift: " + ex.Message;
+            statusOk = false;
+        }
+    }
+}
